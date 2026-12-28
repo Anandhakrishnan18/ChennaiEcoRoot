@@ -1,0 +1,592 @@
+// Prisma schema for Chennai Eco Roots (MySQL)
+// Covers Modules A through J: Users, Locations, Road Network, Shortcuts,
+// Road Restrictions, GTFS Bus Transportation, Journeys, Traffic, Closures, and User Reports.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum TransportMode {
+  WALKING
+  TWO_WHEELER
+  CAR
+  BUS
+  MULTIMODAL
+}
+
+enum RoutePriority {
+  FASTEST
+  SHORTEST
+  BALANCED
+  ECO_FRIENDLY
+}
+
+enum LocationType {
+  LANDMARK
+  BUS_TERMINAL
+  RAILWAY_STATION
+  METRO_STATION
+  JUNCTION
+  LOCALITY
+  USER_PLACE
+  OTHER
+}
+
+enum NodeType {
+  INTERSECTION
+  JUNCTION
+  TERMINAL
+  DEAD_END
+  ROUNDABOUT
+  ENTRY_EXIT
+  OTHER
+}
+
+enum RoadType {
+  HIGHWAY
+  ARTERIAL
+  SUB_ARTERIAL
+  COLLECTOR
+  LOCAL_STREET
+  SHORTCUT
+  SERVICE_ROAD
+  PEDESTRIAN_PATH
+}
+
+enum SurfaceType {
+  ASPHALT
+  CONCRETE
+  PAVED
+  UNPAVED
+  GRAVEL
+  COBBLESTONE
+  UNKNOWN
+}
+
+enum RoadSourceType {
+  OFFICIAL
+  IMPORTED
+  COMMUNITY
+  OSM
+  OTHER
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum AccessibilityStatus {
+  PUBLIC
+  RESTRICTED
+  PRIVATE
+  TEMPORARILY_UNAVAILABLE
+}
+
+enum RestrictionType {
+  CONSTRUCTION
+  CLOSURE
+  ACCIDENT
+  PUBLIC_EVENT
+  VEHICLE_ACCESS
+  WEATHER
+  OTHER
+}
+
+enum RestrictionStatus {
+  ACTIVE
+  SCHEDULED
+  EXPIRED
+  CANCELLED
+}
+
+enum RouteType {
+  ROAD_ONLY
+  BUS_ONLY
+  MULTIMODAL
+  WALKING_ONLY
+  SHORTCUT_ALTERNATIVE
+}
+
+enum SegmentType {
+  WALKING
+  ROAD
+  BUS
+  OTHER
+}
+
+enum CongestionLevel {
+  LOW
+  MODERATE
+  HIGH
+  SEVERE
+}
+
+enum TrafficDataSource {
+  OFFICIAL
+  SENSOR
+  USER_REPORT
+  ESTIMATED
+  EXTERNAL_API
+  OTHER
+}
+
+enum ClosureStatus {
+  ACTIVE
+  SCHEDULED
+  LIFTED
+  CANCELLED
+}
+
+enum ReportType {
+  TRAFFIC
+  ROAD_BLOCKAGE
+  SHORTCUT
+  ROAD_DAMAGE
+  OTHER
+}
+
+enum ReportStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  RESOLVED
+}
+
+// ============================================================================
+// MODULE A: USER MANAGEMENT
+// ============================================================================
+
+model User {
+  id           String   @id @default(cuid())
+  name         String   @db.VarChar(120)
+  email        String   @unique @db.VarChar(255)
+  passwordHash String   @map("password_hash") @db.VarChar(255)
+  phone        String?  @db.VarChar(20)
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  preference           UserPreference?
+  journeys             Journey[]
+  userReports          UserReport[]
+  submittedShortcuts   Shortcut[]        @relation("ShortcutSubmitter")
+  verifiedShortcuts    Shortcut[]        @relation("ShortcutVerifier")
+  reportedRestrictions RoadRestriction[]
+
+  @@index([email])
+  @@map("users")
+}
+
+model UserPreference {
+  id                     Int           @id @default(autoincrement())
+  userId                 String        @unique @map("user_id")
+  preferredTransportMode TransportMode @default(MULTIMODAL) @map("preferred_transport_mode")
+  preferredRoutePriority RoutePriority @default(FASTEST) @map("preferred_route_priority")
+  avoidTolls             Boolean       @default(false) @map("avoid_tolls")
+  avoidRestrictedRoads   Boolean       @default(true) @map("avoid_restricted_roads")
+  createdAt              DateTime      @default(now()) @map("created_at")
+  updatedAt              DateTime      @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@map("user_preferences")
+}
+
+// ============================================================================
+// MODULE B: LOCATION MANAGEMENT
+// ============================================================================
+
+model Location {
+  id           Int          @id @default(autoincrement())
+  name         String       @db.VarChar(200)
+  description  String?      @db.Text
+  latitude     Decimal      @db.Decimal(10, 7)
+  longitude    Decimal      @db.Decimal(10, 7)
+  address      String       @db.VarChar(500)
+  area         String       @db.VarChar(120)
+  city         String       @default("Chennai") @db.VarChar(100)
+  postalCode   String?      @map("postal_code") @db.VarChar(20)
+  locationType LocationType @default(OTHER) @map("location_type")
+  isActive     Boolean      @default(true) @map("is_active")
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+
+  originJourneys      Journey[]    @relation("JourneyOriginLocation")
+  destinationJourneys Journey[]    @relation("JourneyDestinationLocation")
+  userReports         UserReport[]
+
+  @@index([name])
+  @@index([latitude, longitude])
+  @@index([area, locationType])
+  @@map("locations")
+}
+
+// ============================================================================
+// MODULE C: ROAD NETWORK
+// ============================================================================
+
+model RoadNode {
+  id        Int      @id @default(autoincrement())
+  name      String?  @db.VarChar(200)
+  latitude  Decimal  @db.Decimal(10, 7)
+  longitude Decimal  @db.Decimal(10, 7)
+  nodeType  NodeType @default(INTERSECTION) @map("node_type")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  outgoingRoads Road[] @relation("RoadFromNode")
+  incomingRoads Road[] @relation("RoadToNode")
+
+  @@index([latitude, longitude])
+  @@index([nodeType, isActive])
+  @@map("road_nodes")
+}
+
+model Road {
+  id             Int            @id @default(autoincrement())
+  name           String         @db.VarChar(200)
+  fromNodeId     Int            @map("from_node_id")
+  toNodeId       Int            @map("to_node_id")
+  distanceMeters Int            @map("distance_meters")
+  roadType       RoadType       @default(LOCAL_STREET) @map("road_type")
+  surfaceType    SurfaceType    @default(UNKNOWN) @map("surface_type")
+  geometry       Json
+  isOneWay       Boolean        @default(false) @map("is_one_way")
+  isAccessible   Boolean        @default(true) @map("is_accessible")
+  isTollRoad     Boolean        @default(false) @map("is_toll_road")
+  sourceType     RoadSourceType @default(IMPORTED) @map("source_type")
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
+
+  fromNode          RoadNode           @relation("RoadFromNode", fields: [fromNodeId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  toNode            RoadNode           @relation("RoadToNode", fields: [toNodeId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  shortcuts         Shortcut[]
+  roadRestrictions  RoadRestriction[]
+  trafficConditions TrafficCondition[]
+  roadClosures      RoadClosure[]
+  journeySegments   JourneySegment[]
+  userReports       UserReport[]
+
+  @@index([fromNodeId])
+  @@index([toNodeId])
+  @@index([fromNodeId, toNodeId])
+  @@index([isAccessible, roadType])
+  @@map("roads")
+}
+
+// ============================================================================
+// MODULE D: SHORTCUT MANAGEMENT
+// ============================================================================
+
+model Shortcut {
+  id                  Int                 @id @default(autoincrement())
+  roadId              Int                 @map("road_id")
+  submittedBy         String?             @map("submitted_by")
+  title               String              @db.VarChar(200)
+  description         String              @db.Text
+  verificationStatus  VerificationStatus  @default(PENDING) @map("verification_status")
+  accessibilityStatus AccessibilityStatus @default(PUBLIC) @map("accessibility_status")
+  verifiedBy          String?             @map("verified_by")
+  verifiedAt          DateTime?           @map("verified_at")
+  createdAt           DateTime            @default(now()) @map("created_at")
+  updatedAt           DateTime            @updatedAt @map("updated_at")
+
+  road      Road  @relation(fields: [roadId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  submitter User? @relation("ShortcutSubmitter", fields: [submittedBy], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  verifier  User? @relation("ShortcutVerifier", fields: [verifiedBy], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([verificationStatus])
+  @@index([verificationStatus, accessibilityStatus])
+  @@index([roadId])
+  @@map("shortcuts")
+}
+
+// ============================================================================
+// MODULE E: ROAD RESTRICTIONS
+// ============================================================================
+
+model RoadRestriction {
+  id              Int               @id @default(autoincrement())
+  roadId          Int               @map("road_id")
+  restrictionType RestrictionType   @map("restriction_type")
+  reason          String            @db.VarChar(255)
+  description     String?           @db.Text
+  startsAt        DateTime          @map("starts_at")
+  endsAt          DateTime?         @map("ends_at")
+  status          RestrictionStatus @default(ACTIVE)
+  reportedBy      String?           @map("reported_by")
+  createdAt       DateTime          @default(now()) @map("created_at")
+  updatedAt       DateTime          @updatedAt @map("updated_at")
+
+  road     Road  @relation(fields: [roadId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  reporter User? @relation(fields: [reportedBy], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([roadId, status])
+  @@index([status, startsAt, endsAt])
+  @@map("road_restrictions")
+}
+
+// ============================================================================
+// MODULE F: BUS TRANSPORTATION (GTFS)
+// ============================================================================
+
+model BusRoute {
+  id                Int      @id @default(autoincrement())
+  routeNumber       String   @unique @map("route_number") @db.VarChar(50)
+  routeName         String   @map("route_name") @db.VarChar(255)
+  description       String?  @db.Text
+  originStopId      Int?     @map("origin_stop_id")
+  destinationStopId Int?     @map("destination_stop_id")
+  isActive          Boolean  @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  originStop      BusStop?  @relation("BusRouteOriginStop", fields: [originStopId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  destinationStop BusStop?  @relation("BusRouteDestinationStop", fields: [destinationStopId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  trips           BusTrip[]
+
+  @@index([routeNumber])
+  @@index([isActive])
+  @@map("bus_routes")
+}
+
+model BusStop {
+  id        Int      @id @default(autoincrement())
+  stopCode  String?  @unique @map("stop_code") @db.VarChar(50)
+  stopName  String   @map("stop_name") @db.VarChar(255)
+  latitude  Decimal  @db.Decimal(10, 7)
+  longitude Decimal  @db.Decimal(10, 7)
+  address   String?  @db.VarChar(500)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  stopTimes         BusStopTime[]
+  originRoutes      BusRoute[]       @relation("BusRouteOriginStop")
+  destinationRoutes BusRoute[]       @relation("BusRouteDestinationStop")
+  boardingSegments  JourneySegment[] @relation("JourneyBoardingStop")
+  droppingSegments  JourneySegment[] @relation("JourneyDroppingStop")
+
+  @@index([stopName])
+  @@index([latitude, longitude])
+  @@map("bus_stops")
+}
+
+model BusTrip {
+  id          Int      @id @default(autoincrement())
+  routeId     Int      @map("route_id")
+  tripCode    String   @unique @map("trip_code") @db.VarChar(100)
+  serviceId   String   @map("service_id") @db.VarChar(100)
+  headsign    String?  @db.VarChar(255)
+  directionId Int?     @map("direction_id")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  route           BusRoute         @relation(fields: [routeId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  stopTimes       BusStopTime[]
+  shapes          BusShape[]
+  journeySegments JourneySegment[]
+
+  @@index([routeId])
+  @@index([serviceId])
+  @@map("bus_trips")
+}
+
+model BusStopTime {
+  id            Int    @id @default(autoincrement())
+  tripId        Int    @map("trip_id")
+  stopId        Int    @map("stop_id")
+  stopSequence  Int    @map("stop_sequence")
+  arrivalTime   String @map("arrival_time") @db.VarChar(16)
+  departureTime String @map("departure_time") @db.VarChar(16)
+  pickupType    Int?   @map("pickup_type")
+  dropOffType   Int?   @map("drop_off_type")
+
+  trip BusTrip @relation(fields: [tripId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  stop BusStop @relation(fields: [stopId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([tripId, stopSequence])
+  @@index([tripId])
+  @@index([stopId])
+  @@index([tripId, stopId])
+  @@map("bus_stop_times")
+}
+
+model BusShape {
+  id        Int      @id @default(autoincrement())
+  tripId    Int      @map("trip_id")
+  geometry  Json
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  trip BusTrip @relation(fields: [tripId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([tripId])
+  @@map("bus_shapes")
+}
+
+// ============================================================================
+// MODULE G: JOURNEY MANAGEMENT
+// ============================================================================
+
+model Journey {
+  id                    Int           @id @default(autoincrement())
+  userId                String?       @map("user_id")
+  originLocationId      Int?          @map("origin_location_id")
+  destinationLocationId Int?          @map("destination_location_id")
+  originLatitude        Decimal       @map("origin_latitude") @db.Decimal(10, 7)
+  originLongitude       Decimal       @map("origin_longitude") @db.Decimal(10, 7)
+  destinationLatitude   Decimal       @map("destination_latitude") @db.Decimal(10, 7)
+  destinationLongitude  Decimal       @map("destination_longitude") @db.Decimal(10, 7)
+  selectedTransportMode TransportMode @default(MULTIMODAL) @map("selected_transport_mode")
+  priority              RoutePriority @default(FASTEST)
+  requestedAt           DateTime      @default(now()) @map("requested_at")
+  createdAt             DateTime      @default(now()) @map("created_at")
+  updatedAt             DateTime      @updatedAt @map("updated_at")
+
+  user                User?          @relation(fields: [userId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  originLocation      Location?      @relation("JourneyOriginLocation", fields: [originLocationId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  destinationLocation Location?      @relation("JourneyDestinationLocation", fields: [destinationLocationId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  routes              JourneyRoute[]
+
+  @@index([userId])
+  @@index([userId, requestedAt])
+  @@map("journeys")
+}
+
+model JourneyRoute {
+  id                       Int       @id @default(autoincrement())
+  journeyId                Int       @map("journey_id")
+  routeRank                Int       @map("route_rank")
+  totalDistanceMeters      Int       @map("total_distance_meters")
+  estimatedDurationSeconds Int       @map("estimated_duration_seconds")
+  estimatedArrivalTime     DateTime? @map("estimated_arrival_time")
+  routeType                RouteType @map("route_type")
+  routeGeometry            Json      @map("route_geometry")
+  recommendationScore      Float?    @map("recommendation_score")
+  recommendationReason     String?   @map("recommendation_reason") @db.VarChar(500)
+  isRecommended            Boolean   @default(false) @map("is_recommended")
+  isSelected               Boolean   @default(false) @map("is_selected")
+  createdAt                DateTime  @default(now()) @map("created_at")
+  updatedAt                DateTime  @updatedAt @map("updated_at")
+
+  journey  Journey          @relation(fields: [journeyId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  segments JourneySegment[]
+
+  @@unique([journeyId, routeRank])
+  @@index([journeyId, routeRank])
+  @@index([isRecommended])
+  @@map("journey_routes")
+}
+
+model JourneySegment {
+  id                       Int         @id @default(autoincrement())
+  journeyRouteId           Int         @map("journey_route_id")
+  segmentType              SegmentType @map("segment_type")
+  sequenceNumber           Int         @map("sequence_number")
+  roadId                   Int?        @map("road_id")
+  busTripId                Int?        @map("bus_trip_id")
+  boardingStopId           Int?        @map("boarding_stop_id")
+  droppingStopId           Int?        @map("dropping_stop_id")
+  distanceMeters           Int         @map("distance_meters")
+  estimatedDurationSeconds Int         @map("estimated_duration_seconds")
+  createdAt                DateTime    @default(now()) @map("created_at")
+
+  journeyRoute JourneyRoute @relation(fields: [journeyRouteId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  road         Road?        @relation(fields: [roadId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  busTrip      BusTrip?     @relation(fields: [busTripId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  boardingStop BusStop?     @relation("JourneyBoardingStop", fields: [boardingStopId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  droppingStop BusStop?     @relation("JourneyDroppingStop", fields: [droppingStopId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@unique([journeyRouteId, sequenceNumber])
+  @@index([journeyRouteId])
+  @@map("journey_segments")
+}
+
+// ============================================================================
+// MODULE H: TRAFFIC MANAGEMENT
+// ============================================================================
+
+model TrafficCondition {
+  id                    Int               @id @default(autoincrement())
+  roadId                Int               @map("road_id")
+  congestionLevel       CongestionLevel   @map("congestion_level")
+  averageSpeedKmh       Float?            @map("average_speed_kmh")
+  estimatedDelaySeconds Int?              @map("estimated_delay_seconds")
+  dataSource            TrafficDataSource @default(ESTIMATED) @map("data_source")
+  recordedAt            DateTime          @default(now()) @map("recorded_at")
+  expiresAt             DateTime?         @map("expires_at")
+  createdAt             DateTime          @default(now()) @map("created_at")
+
+  road Road @relation(fields: [roadId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([roadId, recordedAt])
+  @@index([roadId, expiresAt])
+  @@index([congestionLevel])
+  @@map("traffic_conditions")
+}
+
+// ============================================================================
+// MODULE I: ROAD CLOSURE MANAGEMENT
+// ============================================================================
+
+model RoadClosure {
+  id            Int            @id @default(autoincrement())
+  roadId        Int            @map("road_id")
+  closureReason String         @map("closure_reason") @db.VarChar(255)
+  description   String?        @db.Text
+  startsAt      DateTime       @map("starts_at")
+  endsAt        DateTime?      @map("ends_at")
+  closureStatus ClosureStatus  @default(ACTIVE) @map("closure_status")
+  source        RoadSourceType @default(OFFICIAL)
+  verifiedAt    DateTime?      @map("verified_at")
+  createdAt     DateTime       @default(now()) @map("created_at")
+  updatedAt     DateTime       @updatedAt @map("updated_at")
+
+  road Road @relation(fields: [roadId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([roadId, closureStatus])
+  @@index([closureStatus, startsAt, endsAt])
+  @@map("road_closures")
+}
+
+// ============================================================================
+// MODULE J: USER REPORTS
+// ============================================================================
+
+model UserReport {
+  id           Int          @id @default(autoincrement())
+  userId       String       @map("user_id")
+  reportType   ReportType   @map("report_type")
+  roadId       Int?         @map("road_id")
+  locationId   Int?         @map("location_id")
+  latitude     Decimal      @db.Decimal(10, 7)
+  longitude    Decimal      @db.Decimal(10, 7)
+  title        String       @db.VarChar(200)
+  description  String       @db.Text
+  reportStatus ReportStatus @default(PENDING) @map("report_status")
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  road     Road?     @relation(fields: [roadId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  location Location? @relation(fields: [locationId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([userId])
+  @@index([reportStatus, reportType])
+  @@index([roadId])
+  @@index([latitude, longitude])
+  @@map("user_reports")
+}
