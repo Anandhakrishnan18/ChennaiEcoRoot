@@ -237,6 +237,7 @@ model Location {
 
 model RoadNode {
   id        Int      @id @default(autoincrement())
+  osmNodeId BigInt?  @unique @map("osm_node_id")
   name      String?  @db.VarChar(200)
   latitude  Decimal  @db.Decimal(10, 7)
   longitude Decimal  @db.Decimal(10, 7)
@@ -255,6 +256,10 @@ model RoadNode {
 
 model Road {
   id             Int            @id @default(autoincrement())
+  osmWayId       BigInt?        @map("osm_way_id")
+  segmentIndex   Int?           @map("segment_index")
+  osmHighwayTag  String?        @map("osm_highway_tag") @db.VarChar(64)
+  osmTags        Json?          @map("osm_tags")
   name           String         @db.VarChar(200)
   fromNodeId     Int            @map("from_node_id")
   toNodeId       Int            @map("to_node_id")
@@ -274,10 +279,16 @@ model Road {
   shortcuts         Shortcut[]
   roadRestrictions  RoadRestriction[]
   trafficConditions TrafficCondition[]
+  roadTrafficConditions RoadTrafficCondition[]
+  trafficIncidents      TrafficIncident[]
   roadClosures      RoadClosure[]
+  communityReports      CommunityRoadReport[]
+  conditionHistory      RoadConditionHistory[]
   journeySegments   JourneySegment[]
   userReports       UserReport[]
 
+  @@unique([osmWayId, segmentIndex])
+  @@index([osmWayId])
   @@index([fromNodeId])
   @@index([toNodeId])
   @@index([fromNodeId, toNodeId])
@@ -543,22 +554,26 @@ model TrafficCondition {
 // ============================================================================
 
 model RoadClosure {
-  id            Int            @id @default(autoincrement())
-  roadId        Int            @map("road_id")
-  closureReason String         @map("closure_reason") @db.VarChar(255)
-  description   String?        @db.Text
-  startsAt      DateTime       @map("starts_at")
-  endsAt        DateTime?      @map("ends_at")
-  closureStatus ClosureStatus  @default(ACTIVE) @map("closure_status")
-  source        RoadSourceType @default(OFFICIAL)
-  verifiedAt    DateTime?      @map("verified_at")
-  createdAt     DateTime       @default(now()) @map("created_at")
-  updatedAt     DateTime       @updatedAt @map("updated_at")
+  id                 Int                @id @default(autoincrement())
+  roadId             Int                @map("road_id")
+  closureReason      String             @map("closure_reason") @db.VarChar(255)
+  description        String?            @db.Text
+  direction          String             @default("BOTH") @db.VarChar(16)
+  severity           String             @default("HIGH") @db.VarChar(24)
+  startsAt           DateTime           @map("starts_at")
+  endsAt             DateTime?          @map("ends_at")
+  actualEndAt        DateTime?          @map("actual_end_at")
+  closureStatus      ClosureStatus      @default(ACTIVE) @map("closure_status")
+  verificationStatus VerificationStatus @default(PENDING) @map("verification_status")
+  source             RoadSourceType     @default(OFFICIAL)
+  verifiedAt         DateTime?          @map("verified_at")
+  createdAt          DateTime           @default(now()) @map("created_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
 
   road Road @relation(fields: [roadId], references: [id], onDelete: Restrict, onUpdate: Cascade)
 
   @@index([roadId, closureStatus])
-  @@index([closureStatus, startsAt, endsAt])
+  @@index([closureStatus, verificationStatus, startsAt, endsAt])
   @@map("road_closures")
 }
 
@@ -589,4 +604,505 @@ model UserReport {
   @@index([roadId])
   @@index([latitude, longitude])
   @@map("user_reports")
+}
+
+// ============================================================================
+// MODULE K: GTFS PUBLIC TRANSPORT INTEGRATION
+// ============================================================================
+
+enum TransitImportStatus {
+  STAGING
+  ACTIVE
+  FAILED
+  ARCHIVED
+}
+
+model TransitFeedImport {
+  id                Int                 @id @default(autoincrement())
+  feedKey           String              @map("feed_key") @db.VarChar(100)
+  sourceUrl         String              @map("source_url") @db.VarChar(500)
+  datasetVersion    String?             @map("dataset_version") @db.VarChar(100)
+  publisherName     String?             @map("publisher_name") @db.VarChar(200)
+  importStatus      TransitImportStatus @default(STAGING) @map("import_status")
+  isActive          Boolean             @default(false) @map("is_active")
+  agencyCount       Int                 @default(0) @map("agency_count")
+  routeCount        Int                 @default(0) @map("route_count")
+  stopCount         Int                 @default(0) @map("stop_count")
+  tripCount         Int                 @default(0) @map("trip_count")
+  stopTimeCount     Int                 @default(0) @map("stop_time_count")
+  shapeCount        Int                 @default(0) @map("shape_count")
+  validationSummary Json?               @map("validation_summary")
+  importedAt        DateTime            @default(now()) @map("imported_at")
+  createdAt         DateTime            @default(now()) @map("created_at")
+  updatedAt         DateTime            @updatedAt @map("updated_at")
+
+  agencies          TransitAgency[]
+  routes            TransitRoute[]
+  stops             TransitStop[]
+  serviceCalendars  TransitServiceCalendar[]
+  calendarExceptions TransitCalendarException[]
+  shapes            TransitShape[]
+  trips             TransitTrip[]
+  stopTimes         TransitStopTime[]
+  frequencies       TransitFrequency[]
+  transfers         TransitTransfer[]
+
+  @@index([feedKey, isActive])
+  @@index([importStatus])
+  @@map("transit_feed_imports")
+}
+
+model TransitAgency {
+  id             Int     @id @default(autoincrement())
+  feedImportId   Int     @map("feed_import_id")
+  agencyId       String  @map("agency_id") @db.VarChar(100)
+  agencyName     String  @map("agency_name") @db.VarChar(255)
+  agencyUrl      String? @map("agency_url") @db.VarChar(500)
+  agencyTimezone String  @default("Asia/Kolkata") @map("agency_timezone") @db.VarChar(64)
+  agencyPhone    String? @map("agency_phone") @db.VarChar(64)
+  agencyLang     String? @map("agency_lang") @db.VarChar(16)
+
+  feedImport TransitFeedImport @relation(fields: [feedImportId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  routes     TransitRoute[]
+
+  @@unique([feedImportId, agencyId])
+  @@map("transit_agencies")
+}
+
+model TransitRoute {
+  id             Int     @id @default(autoincrement())
+  feedImportId   Int     @map("feed_import_id")
+  routeId        String  @map("route_id") @db.VarChar(100)
+  agencyDbId     Int?    @map("agency_db_id")
+  agencyId       String? @map("agency_id") @db.VarChar(100)
+  routeShortName String? @map("route_short_name") @db.VarChar(100)
+  routeLongName  String? @map("route_long_name") @db.VarChar(500)
+  routeDesc      String? @map("route_desc") @db.Text
+  routeType      Int     @map("route_type")
+  routeColor     String? @map("route_color") @db.VarChar(16)
+  routeTextColor String? @map("route_text_color") @db.VarChar(16)
+
+  feedImport TransitFeedImport @relation(fields: [feedImportId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  agency     TransitAgency?    @relation(fields: [agencyDbId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  trips      TransitTrip[]
+
+  @@unique([feedImportId, routeId])
+  @@index([feedImportId, routeShortName])
+  @@index([feedImportId, routeType])
+  @@map("transit_routes")
+}
+
+model TransitStop {
+  id                 Int     @id @default(autoincrement())
+  feedImportId       Int     @map("feed_import_id")
+  stopId             String  @map("stop_id") @db.VarChar(100)
+  stopCode           String? @map("stop_code") @db.VarChar(100)
+  stopName           String  @map("stop_name") @db.VarChar(255)
+  stopDesc           String? @map("stop_desc") @db.Text
+  stopLat            Decimal @map("stop_lat") @db.Decimal(10, 7)
+  stopLon            Decimal @map("stop_lon") @db.Decimal(10, 7)
+  locationType       Int     @default(0) @map("location_type")
+  parentStation      String? @map("parent_station") @db.VarChar(100)
+  wheelchairBoarding Int?    @map("wheelchair_boarding")
+
+  feedImport    TransitFeedImport @relation(fields: [feedImportId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  stopTimes     TransitStopTime[]
+  transfersFrom TransitTransfer[] @relation("TransitTransferFrom")
+  transfersTo   TransitTransfer[] @relation("TransitTransferTo")
+
+  @@unique([feedImportId, stopId])
+  @@index([feedImportId, stopName])
+  @@index([feedImportId, stopLat, stopLon])
+  @@map("transit_stops")
+}
+
+model TransitServiceCalendar {
+  id           Int     @id @default(autoincrement())
+  feedImportId Int     @map("feed_import_id")
+  serviceId    String  @map("service_id") @db.VarChar(120)
+  monday       Boolean
+  tuesday      Boolean
+  wednesday    Boolean
+  thursday     Boolean
+  friday       Boolean
+  saturday     Boolean
+  sunday       Boolean
+  startDate    String  @map("start_date") @db.VarChar(8)
+  endDate      String  @map("end_date") @db.VarChar(8)
+
+  feedImport TransitFeedImport @relation(fields: [feedImportId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([feedImportId, serviceId])
+  @@map("transit_service_calendars")
+}
+
+model TransitCalendarException {
+  id            Int    @id @default(autoincrement())
+  feedImportId  Int    @map("feed_import_id")
+  serviceId     String @map("service_id") @db.VarChar(120)
+  date          String @db.VarChar(8)
+  exceptionType Int    @map("exception_type")
+
+  feedImport TransitFeedImport @relation(fields: [feedImportId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([feedImportId, serviceId, date])
+  @@index([feedImportId, date])
+  @@map("transit_calendar_exceptions")
+}
+
+model TransitShape {
+  id           Int    @id @default(autoincrement())
+  feedImportId Int    @map("feed_import_id")
+  shapeId      String @map("shape_id") @db.VarChar(100)
+
+  feedImport TransitFeedImport   @relation(fields: [feedImportId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  points     TransitShapePoint[]
+  trips      TransitTrip[]
+
+  @@unique([feedImportId, shapeId])
+  @@map("transit_shapes")
+}
+
+model TransitShapePoint {
+  id                Int     @id @default(autoincrement())
+  shapeDbId         Int     @map("shape_db_id")
+  shapePtLat        Decimal @map("shape_pt_lat") @db.Decimal(10, 7)
+  shapePtLon        Decimal @map("shape_pt_lon") @db.Decimal(10, 7)
+  shapePtSequence   Int     @map("shape_pt_sequence")
+  shapeDistTraveled Float?  @map("shape_dist_traveled")
+
+  shape TransitShape @relation(fields: [shapeDbId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([shapeDbId, shapePtSequence])
+  @@map("transit_shape_points")
+}
+
+model TransitTrip {
+  id            Int     @id @default(autoincrement())
+  feedImportId  Int     @map("feed_import_id")
+  tripId        String  @map("trip_id") @db.VarChar(120)
+  routeDbId     Int     @map("route_db_id")
+  serviceId     String  @map("service_id") @db.VarChar(120)
+  tripHeadsign  String? @map("trip_headsign") @db.VarChar(255)
+  tripShortName String? @map("trip_short_name") @db.VarChar(100)
+  directionId   Int?    @map("direction_id")
+  shapeDbId     Int?    @map("shape_db_id")
+
+  feedImport  TransitFeedImport  @relation(fields: [feedImportId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  route       TransitRoute       @relation(fields: [routeDbId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  shape       TransitShape?      @relation(fields: [shapeDbId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  stopTimes   TransitStopTime[]
+  frequencies TransitFrequency[]
+
+  @@unique([feedImportId, tripId])
+  @@index([feedImportId, routeDbId])
+  @@index([feedImportId, serviceId])
+  @@map("transit_trips")
+}
+
+model TransitStopTime {
+  id               Int    @id @default(autoincrement())
+  feedImportId     Int    @map("feed_import_id")
+  tripDbId         Int    @map("trip_db_id")
+  stopDbId         Int    @map("stop_db_id")
+  stopSequence     Int    @map("stop_sequence")
+  arrivalTime      String @map("arrival_time") @db.VarChar(16)
+  departureTime    String @map("departure_time") @db.VarChar(16)
+  arrivalSeconds   Int    @map("arrival_seconds")
+  departureSeconds Int    @map("departure_seconds")
+  pickupType       Int?   @map("pickup_type")
+  dropOffType      Int?   @map("drop_off_type")
+
+  feedImport TransitFeedImport @relation(fields: [feedImportId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  trip       TransitTrip       @relation(fields: [tripDbId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  stop       TransitStop       @relation(fields: [stopDbId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([tripDbId, stopSequence])
+  @@index([stopDbId, departureSeconds])
+  @@index([feedImportId, stopDbId])
+  @@map("transit_stop_times")
+}
+
+model TransitFrequency {
+  id           Int    @id @default(autoincrement())
+  feedImportId Int    @map("feed_import_id")
+  tripDbId     Int    @map("trip_db_id")
+  startTime    String @map("start_time") @db.VarChar(16)
+  endTime      String @map("end_time") @db.VarChar(16)
+  startSeconds Int    @map("start_seconds")
+  endSeconds   Int    @map("end_seconds")
+  headwaySecs  Int    @map("headway_secs")
+  exactTimes   Int?   @map("exact_times")
+
+  feedImport TransitFeedImport @relation(fields: [feedImportId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  trip       TransitTrip       @relation(fields: [tripDbId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([tripDbId])
+  @@map("transit_frequencies")
+}
+
+model TransitTransfer {
+  id              Int  @id @default(autoincrement())
+  feedImportId    Int  @map("feed_import_id")
+  fromStopDbId    Int  @map("from_stop_db_id")
+  toStopDbId      Int  @map("to_stop_db_id")
+  transferType    Int  @map("transfer_type")
+  minTransferTime Int? @map("min_transfer_time")
+
+  feedImport TransitFeedImport @relation(fields: [feedImportId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  fromStop   TransitStop       @relation("TransitTransferFrom", fields: [fromStopDbId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  toStop     TransitStop       @relation("TransitTransferTo", fields: [toStopDbId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([feedImportId, fromStopDbId])
+  @@map("transit_transfers")
+}
+
+// ============================================================================
+// MODULE L: REAL-TIME TRAFFIC INTELLIGENCE & INCIDENTS
+// ============================================================================
+
+enum TrafficClassification {
+  FREE_FLOW
+  LIGHT
+  MODERATE
+  HEAVY
+  SEVERE
+  UNKNOWN
+}
+
+enum TrafficIncidentType {
+  ACCIDENT
+  ROAD_CONSTRUCTION
+  WATERLOGGING
+  FLOODING
+  VEHICLE_BREAKDOWN
+  PUBLIC_EVENT
+  ROAD_BLOCK
+  OTHER
+}
+
+model TrafficSnapshot {
+  id               Int      @id @default(autoincrement())
+  provider         String   @db.VarChar(64)
+  status           String   @default("ACTIVE") @db.VarChar(32)
+  isLatestValid    Boolean  @default(false) @map("is_latest_valid")
+  observationCount Int      @default(0) @map("observation_count")
+  incidentCount    Int      @default(0) @map("incident_count")
+  observedAt       DateTime @default(now()) @map("observed_at")
+  expiresAt        DateTime @map("expires_at")
+  errorMessage     String?  @map("error_message") @db.VarChar(500)
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  conditions RoadTrafficCondition[]
+
+  @@index([isLatestValid, observedAt])
+  @@map("traffic_snapshots")
+}
+
+model RoadTrafficCondition {
+  id                      Int                   @id @default(autoincrement())
+  snapshotId              Int                   @map("snapshot_id")
+  roadId                  Int                   @map("road_id")
+  classification          TrafficClassification @default(UNKNOWN)
+  currentSpeedKmh         Float?                @map("current_speed_kmh")
+  freeFlowSpeedKmh        Float?                @map("free_flow_speed_kmh")
+  speedRatio              Float?                @map("speed_ratio")
+  providerDurationSeconds Int?                  @map("provider_duration_seconds")
+  confidence              Float?
+  direction               String                @default("BOTH") @db.VarChar(16)
+  source                  String                @db.VarChar(64)
+  observedAt              DateTime              @default(now()) @map("observed_at")
+  expiresAt               DateTime              @map("expires_at")
+  createdAt               DateTime              @default(now()) @map("created_at")
+
+  snapshot TrafficSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  road     Road            @relation(fields: [roadId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([snapshotId, roadId, direction])
+  @@index([roadId, observedAt])
+  @@index([classification, expiresAt])
+  @@map("road_traffic_conditions")
+}
+
+model TrafficIncident {
+  id                   Int                 @id @default(autoincrement())
+  roadId               Int?                @map("road_id")
+  incidentType         TrafficIncidentType @map("incident_type")
+  severity             String              @default("MODERATE") @db.VarChar(24)
+  title                String              @db.VarChar(200)
+  description          String?             @db.Text
+  latitude             Decimal             @db.Decimal(10, 7)
+  longitude            Decimal             @db.Decimal(10, 7)
+  source               String              @db.VarChar(64)
+  verificationStatus   VerificationStatus  @default(PENDING) @map("verification_status")
+  isActive             Boolean             @default(true) @map("is_active")
+  reportedAt           DateTime            @default(now()) @map("reported_at")
+  expectedResolutionAt DateTime?           @map("expected_resolution_at")
+  actualResolutionAt   DateTime?           @map("actual_resolution_at")
+  createdAt            DateTime            @default(now()) @map("created_at")
+  updatedAt            DateTime            @updatedAt @map("updated_at")
+
+  road Road? @relation(fields: [roadId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([isActive, incidentType])
+  @@index([latitude, longitude])
+  @@index([roadId])
+  @@map("traffic_incidents")
+}
+
+model TrafficProviderStatus {
+  id                  Int       @id @default(autoincrement())
+  providerName        String    @unique @map("provider_name") @db.VarChar(64)
+  isEnabled           Boolean   @default(false) @map("is_enabled")
+  lastAttemptAt       DateTime? @map("last_attempt_at")
+  lastSuccessAt       DateTime? @map("last_success_at")
+  lastError           String?   @map("last_error") @db.VarChar(500)
+  consecutiveFailures Int       @default(0) @map("consecutive_failures")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  @@map("traffic_provider_statuses")
+}
+
+// ============================================================================
+// MODULE M: COMMUNITY-BASED ROAD REPORTS & CONDITION MONITORING
+// ============================================================================
+
+enum CommunityReportCategory {
+  POTHOLE
+  DAMAGED_ROAD
+  WATERLOGGING
+  FLOODING
+  ROAD_CONSTRUCTION
+  FALLEN_TREE
+  ROAD_OBSTRUCTION
+  BROKEN_STREETLIGHT
+  BLOCKED_FOOTPATH
+  PEDESTRIAN_HAZARD
+  OTHER
+}
+
+enum CommunityReportSeverity {
+  LOW
+  MODERATE
+  HIGH
+  CRITICAL
+}
+
+enum CommunityVerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  EXPIRED
+}
+
+enum CommunityLifecycleStatus {
+  OPEN
+  INVESTIGATING
+  RESOLVED
+  CLOSED
+}
+
+enum ConfirmationType {
+  STILL_PRESENT
+  RESOLVED
+  INCORRECT
+}
+
+model CommunityRoadReport {
+  id                 Int                         @id @default(autoincrement())
+  reportNumber       String                      @unique @map("report_number") @db.VarChar(40)
+  userId             String?                     @map("user_id")
+  category           CommunityReportCategory
+  title              String                      @db.VarChar(200)
+  description        String                      @db.Text
+  latitude           Decimal                     @db.Decimal(10, 7)
+  longitude          Decimal                     @db.Decimal(10, 7)
+  roadId             Int?                        @map("road_id")
+  roadName           String?                     @map("road_name") @db.VarChar(200)
+  matchConfidence    Float?                      @map("match_confidence")
+  severity           CommunityReportSeverity     @default(MODERATE)
+  verificationStatus CommunityVerificationStatus @default(PENDING) @map("verification_status")
+  reportStatus       CommunityLifecycleStatus    @default(OPEN) @map("report_status")
+  photoUrl           String?                     @map("photo_url") @db.VarChar(500)
+  source             String                      @default("COMMUNITY") @db.VarChar(64)
+  trustScore         Float                       @default(0) @map("trust_score")
+  confirmationCount  Int                         @default(0) @map("confirmation_count")
+  lastConfirmedAt    DateTime?                   @map("last_confirmed_at")
+  expiresAt          DateTime?                   @map("expires_at")
+  resolvedAt         DateTime?                   @map("resolved_at")
+  createdAt          DateTime                    @default(now()) @map("created_at")
+  updatedAt          DateTime                    @updatedAt @map("updated_at")
+
+  road             Road?                    @relation(fields: [roadId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  verifications    RoadReportVerification[]
+  confirmations    RoadReportConfirmation[]
+  conditionHistory RoadConditionHistory[]
+  photos           RoadReportPhoto[]
+
+  @@index([latitude, longitude])
+  @@index([roadId])
+  @@index([verificationStatus, reportStatus])
+  @@index([category, severity])
+  @@index([createdAt])
+  @@map("community_road_reports")
+}
+
+model RoadReportVerification {
+  id                   Int                         @id @default(autoincrement())
+  reportId             Int                         @map("report_id")
+  reviewerId           String                      @map("reviewer_id") @db.VarChar(100)
+  verificationDecision CommunityVerificationStatus @map("verification_decision")
+  verificationNotes    String?                     @map("verification_notes") @db.Text
+  createdAt            DateTime                    @default(now()) @map("created_at")
+
+  report CommunityRoadReport @relation(fields: [reportId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([reportId])
+  @@map("road_report_verifications")
+}
+
+model RoadReportConfirmation {
+  id               Int              @id @default(autoincrement())
+  reportId         Int              @map("report_id")
+  userId           String           @map("user_id") @db.VarChar(100)
+  confirmationType ConfirmationType @map("confirmation_type")
+  createdAt        DateTime         @default(now()) @map("created_at")
+
+  report CommunityRoadReport @relation(fields: [reportId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([reportId, userId])
+  @@index([reportId])
+  @@map("road_report_confirmations")
+}
+
+model RoadConditionHistory {
+  id             Int                     @id @default(autoincrement())
+  roadId         Int                     @map("road_id")
+  reportId       Int?                    @map("report_id")
+  conditionType  CommunityReportCategory @map("condition_type")
+  conditionScore Float                   @map("condition_score")
+  severity       CommunityReportSeverity
+  source         String                  @default("COMMUNITY_VERIFIED") @db.VarChar(64)
+  recordedAt     DateTime                @default(now()) @map("recorded_at")
+
+  road   Road                 @relation(fields: [roadId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  report CommunityRoadReport? @relation(fields: [reportId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([roadId, recordedAt])
+  @@map("road_condition_history")
+}
+
+model RoadReportPhoto {
+  id         Int      @id @default(autoincrement())
+  reportId   Int      @map("report_id")
+  storageKey String   @map("storage_key") @db.VarChar(255)
+  photoUrl   String   @map("photo_url") @db.VarChar(500)
+  mimeType   String   @map("mime_type") @db.VarChar(64)
+  sizeBytes  Int      @map("size_bytes")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  report CommunityRoadReport @relation(fields: [reportId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([reportId])
+  @@map("road_report_photos")
 }

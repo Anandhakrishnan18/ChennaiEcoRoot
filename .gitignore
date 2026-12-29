@@ -38,3 +38,13 @@ yarn-error.log*
 # Prisma
 /prisma/*.db
 /prisma/*.db-journal
+
+# Downloaded OSM & GTFS datasets
+/data/osm/*.json
+/data/osm/*.tmp
+/data/osm/*.pbf
+/data/osm/*.osm
+/data/gtfs/*.zip
+/data/gtfs/*.json
+/data/gtfs/*.tmp
+/data/community-photos/*
